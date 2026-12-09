@@ -72,6 +72,9 @@ def _decimals(key):
     return 6 if "throughput" in key else 4
 
 
+WARM_NOTE = "no warm repetition"
+
+
 def summarize_series(values, dec=4):
     """Median/min/max/n over the finite values; empty series -> all None."""
     finite = [v for v in values if v is not None and math.isfinite(v)]
@@ -85,34 +88,68 @@ def summarize_series(values, dec=4):
     }
 
 
+def _summarize_group(reps, keys):
+    """Per-key median/min/max over one group of repetition records."""
+    return {key: summarize_series([r.get(key) for r in reps], dec=_decimals(key)) for key in keys}
+
+
 def aggregate_repetitions(reps, keys=COST_KEYS):
-    """Median cost fields plus a per-key summary over repetition records."""
-    summary = {
-        key: summarize_series([r.get(key) for r in reps], dec=_decimals(key)) for key in keys
-    }
+    """Median cost fields plus a per-key summary over the warm repetitions.
+
+    The cold first repetition is excluded so it cannot drag the median; the
+    full ``reps`` list (cold flag included) is kept by the caller.
+    """
+    warm = [r for r in reps if not r.get("cold")] or reps
+    summary = _summarize_group(warm, keys)
     medians = {key: summary[key]["median"] for key in keys}
     summary["compute_time_available"] = summary["compute_time_s"]["n"] > 0
     return medians, summary
 
 
+def _split_warm_cold(ok):
+    """Warm and cold repetition records pooled across the ok runs."""
+    reps = [rep for r in ok for rep in r.get("repetitions", [])]
+    warm = [rep for rep in reps if not rep.get("cold")]
+    cold = [rep for rep in reps if rep.get("cold")]
+    return warm, cold
+
+
 def add_summary_cost_spread(out, ok, keys):
-    """Pool every repetition of every ok run into median_/min_/max_ entries."""
-    if not any("repetitions" in r for r in ok):
+    """Pool the warm repetitions into median_/min_/max_; keep cold aside."""
+    if not ok:
         return
+    if not any("repetitions" in r for r in ok):
+        out["warm_repetitions_available"] = False
+        out["warm_repetitions_note"] = WARM_NOTE
+        return
+    warm, cold = _split_warm_cold(ok)
+    if cold:
+        out["cold"] = _summarize_group(cold, keys)
+    out["warm_repetitions_available"] = bool(warm)
+    if not warm:
+        out["warm_repetitions_note"] = WARM_NOTE
+        return
+    warm_summary = _summarize_group(warm, keys)
     for key in keys:
-        values = [rep.get(key) for r in ok for rep in r.get("repetitions", [])]
-        stats = summarize_series(values, dec=_decimals(key))
-        out[f"median_{key}"] = stats["median"]
-        out[f"min_{key}"] = stats["min"]
-        out[f"max_{key}"] = stats["max"]
+        out[f"median_{key}"] = warm_summary[key]["median"]
+        out[f"min_{key}"] = warm_summary[key]["min"]
+        out[f"max_{key}"] = warm_summary[key]["max"]
+
+
+def _run_compute_time(r):
+    """Compute time of a run: warm median when repeated, else the status field."""
+    summary = r.get("cost_summary")
+    if summary is not None:
+        return (summary.get("compute_time_s") or {}).get("median")
+    return extract_compute_time(r.get("method_meta"))
 
 
 def aggregate_classic_throughput(ok):
     """Aggregate classic-mode runs into process/compute megapixel throughput."""
     n_px = sum(r.get("n_pixels") or 0 for r in ok)
     wall = sum(r.get("wall_time_s") or 0 for r in ok)
-    compute = sum(extract_compute_time(r.get("method_meta")) or 0 for r in ok)
-    has_compute = any(extract_compute_time(r.get("method_meta")) is not None for r in ok)
+    compute_times = [_run_compute_time(r) for r in ok]
+    compute = sum(t for t in compute_times if t is not None)
     return {
         "throughput_process_mpix_per_s": (
             round((n_px / 1e6) / wall, 6) if n_px > 0 and wall > 0 else None
@@ -120,5 +157,5 @@ def aggregate_classic_throughput(ok):
         "throughput_compute_mpix_per_s": (
             round((n_px / 1e6) / compute, 6) if n_px > 0 and compute > 0 else None
         ),
-        "compute_time_available": has_compute,
+        "compute_time_available": any(t is not None for t in compute_times),
     }
