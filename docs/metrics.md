@@ -402,7 +402,7 @@ python -m astro_denoise.metrics \
 ```json
 {
   "module": "astro_denoise.metrics",
-  "version": "0.4.0",
+  "version": "0.5.0",
   "n_detected": 142,
   "n_truth": 150,
   "completeness": 0.89,
