@@ -257,7 +257,31 @@ Cada reporte registra `repeats` en la raíz y separa el tiempo de cómputo del
 algoritmo (`compute_time_s`, tomado del `elapsed_s` que reporta el método) del
 tiempo de pared del proceso medido por el harness (`wall_time_s`), junto con
 `n_pixels` y el throughput en megapíxeles por segundo
-(`throughput_process_mpix_per_s` y `throughput_compute_mpix_per_s`):
+(`throughput_process_mpix_per_s` y `throughput_compute_mpix_per_s`).
+
+`wall_time_s` es el tiempo de pared medido por el harness con
+`time.perf_counter()` alrededor del subproceso del método
+(`bench.py:_execute_classic_once` / `bench.py:_execute_curated_once`), por lo
+que incluye el arranque del proceso y la comunicación por IPC. `compute_time_s`
+es el tiempo propio que el método reporta en su stdout como `elapsed_s`,
+extraído por `cost.py:extract_compute_time`; queda en `null` (y
+`compute_time_available: false`) cuando el campo falta, es inválido o es
+negativo.
+
+El pico de memoria residente (`peak_rss_mb`) lo mide `bench.py:_run_json_subprocess`
+envolviendo el comando con `/usr/bin/time -f %M -o <archivo>`: toma el valor
+reportado (RSS máximo en KB), lo convierte a MB dividiendo por 1024 y lo
+redondea a 1 decimal, y lo adjunta al status como `peak_rss_mb`. Si GNU time
+no está disponible no hay fallback: el campo queda ausente del status (y en
+`null` en los registros curados y `repetitions`).
+
+El throughput se calcula en `cost.py:compute_throughput_mpix` como
+`(n_pixels / 1e6) / dt`, redondeado a 6 decimales; devuelve `null` cuando
+`dt <= 0` o la entrada no es válida. `n_pixels` proviene de
+`cost.py:image_pixel_count` (la primera HDU 2-D del FITS). En el modo clásico
+el `summary` agrega el throughput como totales (`bench.py:aggregate_classic_throughput`,
+vía `cost.py`): megapíxeles totales / segundos totales sobre los patches
+exitosos, **no** el promedio de los throughputs por patch.
 
 - **Modo curado**: cada región registra `wall_time_s`, `compute_time_s`,
   `peak_rss_mb`, `throughput_process_mpix_per_s`,
@@ -280,6 +304,14 @@ tiempo de pared del proceso medido por el harness (`wall_time_s`), junto con
   repeticiones de las corridas exitosas (sobre las cinco claves de coste en
   curado, y sobre `wall_time_s`, `throughput_process_mpix_per_s` y
   `throughput_compute_mpix_per_s` en clásico).
+
+**Límites**
+
+- Los números son comparables solo en la misma máquina y bajo la misma carga
+  (el bloque `environment` registra la carga de inicio en `load_avg_1min`).
+- `peak_rss_mb` es el RSS del proceso hijo completo, que incluye el intérprete
+  y sus imports, no solo el algoritmo.
+- La memoria de GPU no forma parte de `peak_rss_mb`.
 
 ### Bloque `environment`
 
