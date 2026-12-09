@@ -113,33 +113,71 @@ class TestAggregateRepetitions:
         assert summary["compute_time_s"]["n"] == 0
         assert summary["compute_time_available"] is False
 
+    def test_cold_repetition_excluded(self):
+        cold = {**self._rep(10.0, 5.0), "cold": True}
+        warm = [
+            {**self._rep(2.0, 1.0), "cold": False},
+            {**self._rep(3.0, 1.5), "cold": False},
+        ]
+        medians, summary = aggregate_repetitions([cold, *warm])
+        assert medians["wall_time_s"] == 2.5
+        assert medians["compute_time_s"] == 1.25
+        assert summary["wall_time_s"] == {"median": 2.5, "min": 2.0, "max": 3.0, "n": 2}
+
+    def test_only_cold_falls_back_to_all_reps(self):
+        cold = {**self._rep(10.0, 5.0), "cold": True}
+        medians, summary = aggregate_repetitions([cold])
+        assert medians["wall_time_s"] == 10.0
+        assert summary["wall_time_s"]["n"] == 1
+
 
 class TestAddSummaryCostSpread:
-    def test_pools_repetitions(self):
+    def test_pools_warm_repetitions(self):
         out = {}
         ok = [
             {
                 "repetitions": [
-                    {"wall_time_s": 1.0, "compute_time_s": 0.5},
+                    {"wall_time_s": 1.0, "compute_time_s": 0.5, "cold": True},
                     {"wall_time_s": 3.0, "compute_time_s": 1.5},
                 ]
             },
             {
                 "repetitions": [
-                    {"wall_time_s": 2.0, "compute_time_s": 1.0},
+                    {"wall_time_s": 2.0, "compute_time_s": 1.0, "cold": True},
                     {"wall_time_s": 4.0, "compute_time_s": 2.0},
                 ]
             },
         ]
         add_summary_cost_spread(out, ok, ("wall_time_s", "compute_time_s"))
-        assert out["median_wall_time_s"] == 2.5
-        assert out["min_wall_time_s"] == 1.0
+        assert out["median_wall_time_s"] == 3.5
+        assert out["min_wall_time_s"] == 3.0
         assert out["max_wall_time_s"] == 4.0
-        assert out["median_compute_time_s"] == 1.25
+        assert out["median_compute_time_s"] == 1.75
+        assert out["warm_repetitions_available"] is True
+        assert "warm_repetitions_note" not in out
+        # the cold runs are kept, pooled separately
+        assert out["cold"]["wall_time_s"] == {"median": 1.5, "min": 1.0, "max": 2.0, "n": 2}
 
-    def test_no_repetitions_is_noop(self):
+    def test_only_cold_reports_no_warm(self):
+        out = {}
+        ok = [{"repetitions": [{"wall_time_s": 9.0, "cold": True}]}]
+        add_summary_cost_spread(out, ok, ("wall_time_s",))
+        assert out["warm_repetitions_available"] is False
+        assert out["warm_repetitions_note"] == "no warm repetition"
+        assert "median_wall_time_s" not in out
+        assert out["cold"]["wall_time_s"]["max"] == 9.0
+
+    def test_no_repetitions_says_no_warm(self):
         out = {}
         add_summary_cost_spread(out, [{"wall_time_s": 1.0}], COST_KEYS)
+        assert out == {
+            "warm_repetitions_available": False,
+            "warm_repetitions_note": "no warm repetition",
+        }
+
+    def test_empty_ok_is_noop(self):
+        out = {}
+        add_summary_cost_spread(out, [], COST_KEYS)
         assert out == {}
 
 
@@ -169,6 +207,21 @@ class TestAggregateClassicThroughput:
         assert result["throughput_process_mpix_per_s"] == 0.5
         assert result["throughput_compute_mpix_per_s"] is None
         assert result["compute_time_available"] is False
+
+    def test_repeated_run_uses_warm_compute_median(self):
+        ok = [
+            {
+                "n_pixels": 1_000_000,
+                "wall_time_s": 2.0,
+                # last status belongs to the last (warm) repetition, but the
+                # repeated per-run field is the warm median in cost_summary.
+                "method_meta": {"elapsed_s": 99.0},
+                "cost_summary": {"compute_time_s": {"median": 2.0}},
+            }
+        ]
+        result = aggregate_classic_throughput(ok)
+        assert result["throughput_compute_mpix_per_s"] == 0.5
+        assert result["compute_time_available"] is True
 
 
 class TestSummarizeWithCosts:
@@ -204,16 +257,23 @@ class TestSummarizeWithCosts:
                 "n_pixels": 1_000_000,
                 "method_meta": {"elapsed_s": 1.0},
                 "repetitions": [
-                    {"wall_time_s": 1.0},
+                    {"wall_time_s": 30.0, "cold": True},
                     {"wall_time_s": 2.0},
-                    {"wall_time_s": 3.0},
+                    {"wall_time_s": 4.0},
                 ],
             }
         ]
         summary = summarize(runs)
-        assert summary["median_wall_time_s"] == 2.0
-        assert summary["min_wall_time_s"] == 1.0
-        assert summary["max_wall_time_s"] == 3.0
+        assert summary["warm_repetitions_available"] is True
+        assert summary["median_wall_time_s"] == 3.0
+        assert summary["min_wall_time_s"] == 2.0
+        assert summary["max_wall_time_s"] == 4.0
+        assert summary["cold"]["wall_time_s"] == {
+            "median": 30.0,
+            "min": 30.0,
+            "max": 30.0,
+            "n": 1,
+        }
 
 
 class TestSummarizeCuratedCosts:
@@ -306,14 +366,38 @@ def main():
 main()
 """
 
+# The first invocation sleeps a full second (a cold cache), the warm ones do
+# not, so a summary that pools the cold run is visibly wrong.
+FAKE_METHOD_COLD_FIRST = """
+import json, sys, time
+from pathlib import Path
+from astropy.io import fits
+import numpy as np
+
+def main():
+    args = dict(zip(sys.argv[1::2], sys.argv[2::2]))
+    marker = Path(__file__).with_name("cold_run.marker")
+    if not marker.exists():
+        marker.write_text("already cold")
+        time.sleep(1.0)
+    with fits.open(args["--input"]) as hdul:
+        data = np.asarray(hdul[0].data, dtype=np.float32)
+        header = hdul[0].header
+    fits.PrimaryHDU(data=data, header=header).writeto(args["--output"], overwrite=True)
+    print(json.dumps({"algorithm": "fake", "version": "0", "status": "ok", "elapsed_s": 0.05}))
+
+main()
+"""
+
 
 @pytest.fixture
 def fake_cost_modules(tmp_path, monkeypatch):
-    """Fake method modules: one reporting elapsed_s, one not."""
+    """Fake method modules: one reporting elapsed_s, one not, one cold-start."""
     root = tmp_path / "modules"
     for name, body in (
         ("astro_denoise_timed", FAKE_METHOD_ELAPSED),
         ("astro_denoise_plain", FAKE_METHOD_PLAIN),
+        ("astro_denoise_coldfirst", FAKE_METHOD_COLD_FIRST),
     ):
         pkg = root / name.replace(".", "/")
         pkg.mkdir(parents=True)
@@ -360,7 +444,7 @@ class TestCuratedRepeats:
             assert rep["wall_time_s"] > 0
             # 256 px / 1e6 / 0.05 s = 0.00512 MPix/s
             assert rep["throughput_compute_mpix_per_s"] == pytest.approx(0.00512)
-        assert run["cost_summary"]["compute_time_s"]["n"] == 3
+        assert run["cost_summary"]["compute_time_s"]["n"] == 2
         wall_stats = run["cost_summary"]["wall_time_s"]
         assert wall_stats["min"] <= wall_stats["max"]
         assert run["compute_time_available"] is True
@@ -368,7 +452,34 @@ class TestCuratedRepeats:
         assert summary["median_wall_time_s"] is not None
         assert summary["min_wall_time_s"] is not None
         assert summary["max_wall_time_s"] is not None
+        assert summary["warm_repetitions_available"] is True
         assert summary["compute_time_available"] is True
+
+    def test_cold_repetition_kept_out_of_summary(self, tmp_path, fake_cost_modules):
+        manifest = _manifest(tmp_path)
+        report = run_curated_benchmark(
+            manifest,
+            "coldfirst",
+            tmp_path / "out",
+            options=CuratedOptions(
+                method_python=sys.executable, metrics_python=sys.executable, repeats=3
+            ),
+        )
+        reps = report["runs"][0]["repetitions"]
+        assert [r["cold"] for r in reps] == [True, False, False]
+        warm = [r["wall_time_s"] for r in reps[1:]]
+        summary = report["summary"]
+        assert summary["warm_repetitions_available"] is True
+        assert summary["median_wall_time_s"] == round(float(np.median(warm)), 4)
+        assert summary["min_wall_time_s"] == pytest.approx(min(warm))
+        assert summary["max_wall_time_s"] == pytest.approx(max(warm))
+        # the cold run is not lost: it keeps its repeat record and its own block
+        assert reps[0]["wall_time_s"] == max(r["wall_time_s"] for r in reps)
+        cold = summary["cold"]["wall_time_s"]
+        assert cold["median"] == pytest.approx(reps[0]["wall_time_s"])
+        assert cold["min"] == pytest.approx(reps[0]["wall_time_s"])
+        assert cold["n"] == 1
+        assert cold["max"] > summary["max_wall_time_s"]
 
     def test_single_repeat_keeps_flat_fields(self, tmp_path, fake_cost_modules):
         manifest = _manifest(tmp_path)
@@ -386,6 +497,11 @@ class TestCuratedRepeats:
         assert run["compute_time_available"] is True
         assert run["wall_time_s"] > 0
         assert "peak_rss_mb" in run
+        summary = report["summary"]
+        assert summary["warm_repetitions_available"] is False
+        assert summary["warm_repetitions_note"] == "no warm repetition"
+        assert "cold" not in summary
+        assert "median_wall_time_s" not in summary
 
     def test_missing_elapsed_reports_unavailable(self, tmp_path, fake_cost_modules):
         manifest = _manifest(tmp_path)
@@ -442,7 +558,7 @@ class TestClassicRepeats:
         assert len(run["repetitions"]) == 3
         assert run["repetitions"][0]["cold"] is True
         assert run["repetitions"][1]["cold"] is False
-        assert run["cost_summary"]["wall_time_s"]["n"] == 3
+        assert run["cost_summary"]["wall_time_s"]["n"] == 2
         # N>1 classic keeps the N=1 flat shape (throughputs only, no
         # compute_time_s/peak_rss_mb medians); detail lives in cost_summary.
         assert "compute_time_s" not in run
@@ -451,9 +567,31 @@ class TestClassicRepeats:
         assert summary["median_wall_time_s"] is not None
         assert summary["min_wall_time_s"] is not None
         assert summary["max_wall_time_s"] is not None
+        assert summary["warm_repetitions_available"] is True
         assert summary["throughput_process_mpix_per_s"] is not None
         assert summary["throughput_compute_mpix_per_s"] is not None
         assert summary["compute_time_available"] is True
+
+    def test_classic_summary_excludes_cold_repetition(self, data_dir, fake_cost_modules):
+        report = run_benchmark(
+            "coldfirst",
+            data_dir,
+            output_dir=data_dir / "out",
+            python=sys.executable,
+            repeats=3,
+        )
+        reps = report["runs"][0]["repetitions"]
+        assert [r["cold"] for r in reps] == [True, False, False]
+        warm = [r["wall_time_s"] for r in reps[1:]]
+        summary = report["summary"]
+        assert summary["warm_repetitions_available"] is True
+        assert summary["min_wall_time_s"] == pytest.approx(min(warm))
+        assert summary["max_wall_time_s"] == pytest.approx(max(warm))
+        assert summary["median_wall_time_s"] == round(float(np.median(warm)), 4)
+        assert reps[0]["wall_time_s"] == max(r["wall_time_s"] for r in reps)
+        cold = summary["cold"]["wall_time_s"]
+        assert cold["median"] == pytest.approx(reps[0]["wall_time_s"])
+        assert cold["max"] > summary["max_wall_time_s"]
 
     def test_classic_single_repeat(self, data_dir, fake_cost_modules):
         report = run_benchmark(
@@ -469,6 +607,11 @@ class TestClassicRepeats:
         assert run["n_pixels"] == 256
         assert run["wall_time_s"] > 0
         assert run["throughput_process_mpix_per_s"] is not None
+        summary = report["summary"]
+        assert summary["warm_repetitions_available"] is False
+        assert summary["warm_repetitions_note"] == "no warm repetition"
+        assert "cold" not in summary
+        assert "median_wall_time_s" not in summary
 
     def test_classic_no_elapsed_unavailable(self, data_dir, fake_cost_modules):
         report = run_benchmark(

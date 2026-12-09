@@ -230,6 +230,30 @@ def _method_interpreter(method_python: str | None) -> tuple[dict[str, str], dict
 
 
 # ---------------------------------------------------------------------------
+# device
+# ---------------------------------------------------------------------------
+
+_NO_DEVICE_REASON = "no device reported by the method"
+
+
+def _infer_device(device: str | None, gpu_model: str, method_torch: str) -> tuple[str, str | None]:
+    """The device a run used: the method's own value, else inferred.
+
+    A method that reports its device keeps it. A method that does not is on
+    the CPU when the host has no visible GPU, or when the method's own
+    interpreter does not even install torch (classic CPU methods). Anything
+    else is genuinely unknown and carries its reason.
+    """
+    if device is not None:
+        return device, None
+    if gpu_model == "none":
+        return "cpu", None
+    if gpu_model != UNKNOWN and method_torch == "none":
+        return "cpu", None
+    return UNKNOWN, _NO_DEVICE_REASON
+
+
+# ---------------------------------------------------------------------------
 # public entry point
 # ---------------------------------------------------------------------------
 
@@ -280,8 +304,11 @@ def collect_environment(
     reasons.update(interpreter_reasons)
 
     put("load_avg_1min", _load_average)
-    values["device"] = device if device is not None else UNKNOWN
-    if device is None:
-        reasons["device"] = "no device reported by the method"
+    device_value, device_reason = _infer_device(
+        device, str(values["gpu_model"]), str(values["method_torch"])
+    )
+    values["device"] = device_value
+    if device_reason:
+        reasons["device"] = device_reason
     values["unknown"] = reasons
     return values

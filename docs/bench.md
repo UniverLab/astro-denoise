@@ -295,15 +295,27 @@ exitosos, **no** el promedio de los throughputs por patch.
   `throughput_compute_mpix_per_s` (agregados como suma de píxeles entre suma de
   tiempos sobre los patches exitosos) y `compute_time_available`.
 - **Repeticiones (`--repeats N > 1`)**: los campos de coste de la
-  región/patch pasan a reportar la mediana entre los `N` intentos y se añaden
-  `repetitions` (lista con `repeat` `1..N`, `cold: true` únicamente en la
-  primera repetición, y las métricas de coste de cada intento) y
-  `cost_summary` (`median`, `min`, `max`, `n` por clave y
-  `compute_time_available`). En el `summary` (y `per_band` en curado) se
-  agregan `median_<clave>`, `min_<clave>` y `max_<clave>` agrupando todas las
-  repeticiones de las corridas exitosas (sobre las cinco claves de coste en
-  curado, y sobre `wall_time_s`, `throughput_process_mpix_per_s` y
-  `throughput_compute_mpix_per_s` en clásico).
+  región/patch pasan a reportar la mediana entre las repeticiones
+  **templadas** (`cold: false`) y se añaden `repetitions` (lista con `repeat`
+  `1..N`, `cold: true` únicamente en la primera repetición, y las métricas de
+  coste de cada intento) y `cost_summary` (`median`, `min`, `max`, `n` por
+  clave y `compute_time_available`), calculados también solo sobre las
+  repeticiones templadas.
+  - El resumen global (`summary`, y cada `per_band` en curado) calcula
+    `median_<clave>`, `min_<clave>` y `max_<clave>` agrupando únicamente las
+    repeticiones templadas de las corridas exitosas, de modo que el arranque
+    en frío no arrastra el máximo ni la media. Las `mean_<clave>` del modo
+    curado usan las medianas templadas de cada región.
+  - `summary.cold` conserva los valores de las repeticiones frías (`median`,
+    `min`, `max` y `n` por clave), así que el primer intento no se pierde.
+  - `summary.warm_repetitions_available` indica si las estadísticas
+    anteriores son templadas (`true`). Con `--repeats 1` no cambia nada más:
+    vale `false`, `summary.warm_repetitions_note` es `"no warm repetition"` y
+    no se añade `summary.cold`, porque no hay repetición templada.
+  - Las claves agregadas son las cinco de coste en curado, y `wall_time_s`,
+    `throughput_process_mpix_per_s` y `throughput_compute_mpix_per_s` en
+    clásico. `repetitions` conserva el flag `cold` y los campos de cada
+    intento.
 
 **Límites**
 
@@ -327,6 +339,15 @@ que dos corridas —o dos personas— puedan compararse con justicia o distingui
   intérprete del método si están instalados (`"none"` si no).
 - Carga media de un minuto al inicio de la corrida y el dispositivo que reporta
   cada método.
+
+`environment.device` es el valor que reporta el método cuando lo informa (por
+ejemplo `cuda:0` o `mps`). Si el método no lo informa, el bench deduce el
+dispositivo en el que corrió: `"cpu"` cuando no hay GPU visible en la máquina
+o cuando el intérprete del método ni siquiera tiene `torch` instalado (métodos
+clásicos de CPU sobre una máquina con GPU). Solo queda `"unknown"` —con su
+motivo en `environment.unknown.device`— cuando hay GPU y `torch` disponible,
+porque entonces el método pudo haber usado GPU o CPU. Cuando el dispositivo se
+conoce, no aparece ninguna entrada `device` en `environment.unknown`.
 
 La recolección nunca falla una corrida: un campo que no se puede leer queda como
 `"unknown"` y el motivo se registra en `environment.unknown`. Los campos previos

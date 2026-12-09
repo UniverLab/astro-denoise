@@ -102,6 +102,16 @@ def _fake_env_run(cmd, **kwargs):
     )
 
 
+def _fake_env_run_without_torch(cmd, **kwargs):
+    """Fake a GPU host whose method interpreter has no torch installed."""
+    if cmd and cmd[0] == env_mod._NVIDIA_SMI:
+        return fake_nvidia_smi(cmd, **kwargs)
+    payload = {"python": "3.11.9", "torch": None, "bm3d": None}
+    return subprocess.CompletedProcess(
+        args=cmd, returncode=0, stdout=json.dumps(payload) + "\n", stderr=""
+    )
+
+
 def _fake_proc_read(self, *args, **kwargs):
     if str(self) == "/proc/cpuinfo":
         return FAKE_CPUINFO
@@ -244,6 +254,9 @@ class TestCollectEnvironment:
         env = collect_environment()
         assert env["gpu_model"] == "none"
         assert env["gpu_mem_mb"] == "none"
+        # no GPU visible -> the method necessarily ran on the CPU
+        assert env["device"] == "cpu"
+        assert "device" not in env["unknown"]
 
     def test_gpu_no_csv_line_is_explicit_none(self, monkeypatch):
         def no_gpu(*args, **kwargs):
@@ -255,10 +268,31 @@ class TestCollectEnvironment:
         env = collect_environment()
         assert env["gpu_model"] == "none"
         assert env["gpu_mem_mb"] == "none"
+        assert env["device"] == "cpu"
+        assert "device" not in env["unknown"]
+
+    def test_gpu_host_without_torch_method_is_cpu(self, monkeypatch):
+        monkeypatch.setattr(env_mod, "run", _fake_env_run_without_torch)
+        env = collect_environment(method_python="/method/venv/bin/python")
+        assert env["gpu_model"] == "NVIDIA GeForce RTX 4090"
+        assert env["method_torch"] == "none"
+        assert env["device"] == "cpu"
+        assert "device" not in env["unknown"]
+
+    def test_method_reported_device_is_kept(self, monkeypatch):
+        def missing(*args, **kwargs):
+            raise FileNotFoundError("nvidia-smi")
+
+        monkeypatch.setattr(env_mod, "run", missing)
+        env = collect_environment(device="mps")
+        assert env["device"] == "mps"
+        assert "device" not in env["unknown"]
 
     def test_no_device_reported_is_unknown_with_reason(self, monkeypatch):
-        monkeypatch.setattr(env_mod, "run", fake_nvidia_smi)
-        env = collect_environment()
+        # GPU present and torch installed in the method interpreter: the
+        # inference cannot know whether the method used the GPU or the CPU.
+        monkeypatch.setattr(env_mod, "run", _fake_env_run)
+        env = collect_environment(method_python="/method/venv/bin/python")
         assert env["device"] == env_mod.UNKNOWN
         assert "device" in env["unknown"]
 
