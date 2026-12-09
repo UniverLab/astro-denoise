@@ -1,6 +1,6 @@
 # Changelog
 
-## [Unreleased]
+## [0.5.0] - 2026-12-09
 
 ### Changed
 
@@ -9,6 +9,10 @@
 ### Added
 
 - Reference-value tests for every metric and, in `docs/metrics.md`, the published sources each one follows and where it departs.
+
+### Security
+
+- `filelock` updated past published advisories; science dependencies stay pinned.
 
 ## [0.4.0] - 2026-11-05
 

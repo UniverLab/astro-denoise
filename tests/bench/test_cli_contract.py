@@ -71,7 +71,7 @@ def test_versions_match_pyproject():
     import tomllib
 
     expected = tomllib.loads(PYPROJECT_PATH.read_text())["project"]["version"]
-    assert expected == "0.4.0"
+    assert expected == "0.5.0"
     assert astro_denoise.bench.__version__ == expected
     assert astro_denoise.metrics.__version__ == expected
     assert astro_denoise_passthrough.__version__ == expected
