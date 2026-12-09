@@ -1,5 +1,15 @@
 # Changelog
 
+## [Unreleased]
+
+### Changed
+
+- SSIM now uses the window of Wang et al. (2004), an 11x11 Gaussian with sigma 1.5, instead of the 7x7 uniform window of scikit-image. SSIM values are not comparable with those of 0.4.0.
+
+### Added
+
+- Reference-value tests for every metric and, in `docs/metrics.md`, the published sources each one follows and where it departs.
+
 ## [0.4.0] - 2026-11-05
 
 ### Changed

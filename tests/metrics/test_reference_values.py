@@ -20,7 +20,7 @@ Sources are named beside the value they justify:
 
 import numpy as np
 import pytest
-from scipy.ndimage import gaussian_filter, uniform_filter
+from scipy.ndimage import gaussian_filter
 from skimage.metrics import structural_similarity as skimage_ssim
 
 from astro_denoise.metrics import (
@@ -53,36 +53,21 @@ PAIR_B[6, 1] -= 1.5
 PAIR_RANGE = 6.0
 
 
-def _ssim_uniform(x, y, win=7, data_range=PAIR_RANGE):
-    """SSIM with a uniform window, independent of the library under test.
-
-    Mirrors the scikit-image default for this image size: 7x7 uniform
-    window, sample covariance ``N / (N - 1)``, constants
-    ``C1 = (K1 L)^2``, ``C2 = (K2 L)^2`` with K1 = 0.01, K2 = 0.03
-    (Wang et al. 2004), and the border cropped by ``pad = (win - 1) // 2``.
-    """
-    npix = win * win
-    cov_norm = npix / (npix - 1)
-    c1 = (0.01 * data_range) ** 2
-    c2 = (0.03 * data_range) ** 2
-    ux = uniform_filter(x, size=win)
-    uy = uniform_filter(y, size=win)
-    uxx = cov_norm * (uniform_filter(x * x, size=win) - ux * ux)
-    uyy = cov_norm * (uniform_filter(y * y, size=win) - uy * uy)
-    uxy = cov_norm * (uniform_filter(x * y, size=win) - ux * uy)
-    numerator = (2 * ux * uy + c1) * (2 * uxy + c2)
-    denominator = (ux * ux + uy * uy + c1) * (uxx + uyy + c2)
-    pad = (win - 1) // 2
-    return float((numerator / denominator)[pad:-pad, pad:-pad].mean())
+# 32x32 pair for SSIM: the 11x11 window of Wang et al. needs at least 11 pixels.
+_RNG = np.random.default_rng(11)
+SSIM_A = _RNG.uniform(0.0, 10.0, size=(32, 32))
+SSIM_B = SSIM_A + _RNG.normal(0.0, 0.5, size=(32, 32))
+SSIM_RANGE = float(SSIM_A.max() - SSIM_A.min())
 
 
-def _ssim_wang(x, y, sigma=1.5, truncate=10 / 3, data_range=PAIR_RANGE):
+def _ssim_wang(x, y, sigma=1.5, truncate=10 / 3, data_range=SSIM_RANGE):
     """SSIM with the window and constants of Wang et al. (2004).
 
     Sigma = 1.5 (``truncate = 10 / 3`` gives an 11x11 window), Gaussian
     weights normalised to unit sum so the weighted covariance is the
     population one, K1 = 0.01, K2 = 0.03. The paper leaves border handling
-    open; this implementation pads by reflection and averages the full map.
+    open; this implementation pads by reflection and, like the library,
+    averages the map after cropping the 5-pixel border.
     """
     c1 = (0.01 * data_range) ** 2
     c2 = (0.03 * data_range) ** 2
@@ -97,7 +82,7 @@ def _ssim_wang(x, y, sigma=1.5, truncate=10 / 3, data_range=PAIR_RANGE):
     uxy = smooth(x * y) - ux * uy
     numerator = (2 * ux * uy + c1) * (2 * uxy + c2)
     denominator = (ux * ux + uy * uy + c1) * (uxx + uyy + c2)
-    return float((numerator / denominator).mean())
+    return float((numerator / denominator)[5:-5, 5:-5].mean())
 
 
 class TestMatchConstruction:
@@ -226,26 +211,22 @@ class TestPsnrClosedForm:
 class TestSsimReference:
     def test_identity_is_one(self):
         # Wang et al. (2004): identical images give SSIM = 1 everywhere.
-        assert ssim(PAIR_A, PAIR_A) == pytest.approx(1.0)
+        assert ssim(SSIM_A, SSIM_A) == pytest.approx(1.0)
 
-    def test_default_window_is_pinned(self):
-        # scikit-image defaults for an 8x8 image: 7x7 uniform window,
-        # sample covariance, K1 = 0.01, K2 = 0.03. Value from the
-        # independent uniform-window implementation, equal to the library.
-        library = skimage_ssim(PAIR_A, PAIR_B, data_range=PAIR_RANGE)
-        assert library == pytest.approx(0.9851537881821366, abs=1e-9)
-        assert ssim(PAIR_A, PAIR_B) == pytest.approx(library, abs=1e-12)
-        assert ssim(PAIR_A, PAIR_B) == pytest.approx(_ssim_uniform(PAIR_A, PAIR_B), abs=1e-9)
+    def test_matches_wang2004_window(self):
+        # Wang et al. (2004): 11x11 Gaussian window, sigma 1.5, K1 = 0.01,
+        # K2 = 0.03. The expected value comes from the independent
+        # implementation above, not from the library under test.
+        assert ssim(SSIM_A, SSIM_B) == pytest.approx(_ssim_wang(SSIM_A, SSIM_B), abs=1e-9)
 
-    def test_wang2004_differs_bounded(self):
-        # Wang et al. (2004) uses an 11x11 Gaussian window with sigma 1.5;
-        # on this pair it must differ from the library default, and the
-        # difference must stay small (the two are related definitions).
-        expected_wang = 0.98872677215362
-        wang = _ssim_wang(PAIR_A, PAIR_B)
-        assert wang == pytest.approx(expected_wang, abs=1e-9)
-        library = ssim(PAIR_A, PAIR_B)
-        assert 1e-4 < abs(library - wang) < 0.02
+    def test_differs_bounded_from_uniform_window(self):
+        # The scikit-image default (7x7 uniform window) is a related but
+        # different definition: it must differ, and by little.
+        uniform = skimage_ssim(SSIM_A, SSIM_B, data_range=SSIM_RANGE)
+        assert 1e-4 < abs(ssim(SSIM_A, SSIM_B) - uniform) < 0.02
+
+    def test_small_image_uses_the_largest_window_that_fits(self):
+        assert 0.0 < ssim(PAIR_A, PAIR_B) < 1.0
 
 
 class TestSkyNoiseReference:
