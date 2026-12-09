@@ -118,7 +118,8 @@ python -m astro_denoise.bench \
     --data-dir /path/to/data \
     --output report.json \
     [--config config.json] \
-    [--python ../astro-denoise-bm3d/.venv/bin/python]
+    [--python ../astro-denoise-bm3d/.venv/bin/python] \
+    [--repeats 3]
 ```
 
 - `--python` apunta al intérprete del venv propio del módulo; por defecto usa
@@ -150,14 +151,9 @@ python -m astro_denoise.bench \
   (desviación estándar muestral entre regiones; `null` con menos de dos
   valores finitos) y `n_<métrica>`, para que las diferencias entre métodos
   puedan juzgarse contra la dispersión región-a-región.
-- **Costes**: cada región/patch registra `wall_time_s` (tiempo de proceso
-  medido por el harness), `compute_time_s` (tiempo auto-reportado por el
-  método vía `elapsed_s`; `null` y `compute_time_available: false` si el
-  método no lo reporta), `peak_rss_mb`, `n_pixels` y throughput en MPix/s
-  (`throughput_process_mpix_per_s`, `throughput_compute_mpix_per_s`). El
-  summary agrega `mean_/std_/n_` de cada coste y, con `--repeats N`,
-  `median_/min_/max_<coste>` agrupando todas las repeticiones; la primera
-  repetición queda marcada como `cold` en `repetitions`.
+- `--repeats N` (por defecto `1`, requiere `N >= 1`) ejecuta cada región o
+  patch `N` veces para medir la estabilidad de los costes y distinguir el
+  primer intento en frío (`cold: true`); véase `### Costes y repeticiones`.
 
 ## Distribución del bloque curado (Hugging Face)
 
@@ -219,10 +215,13 @@ Cada módulo de algoritmo se invoca como proceso aislado:
 python -m astro_denoise_<algo> --input patch.fits --output denoised.fits --config config.json
 ```
 
-y debe devolver por stdout una línea JSON con metadatos mínimos:
+y debe devolver por stdout una línea JSON con metadatos mínimos (y
+opcionalmente `elapsed_s` con su tiempo propio de cómputo en segundos; si lo
+omite, `compute_time_s` queda en `null` y `compute_time_available: false`,
+manteniendo `wall_time_s` y `peak_rss_mb`):
 
 ```json
-{"algorithm": "bm3d", "version": "0.1.0", "status": "ok"}
+{"algorithm": "bm3d", "version": "0.1.0", "status": "ok", "elapsed_s": 0.42}
 ```
 
 ## Reporte
@@ -234,11 +233,15 @@ metadatos del método, métricas) y un bloque `summary`:
 {
   "algorithm": "bm3d",
   "n_patches": 50,
+  "repeats": 1,
   "summary": {
     "n_ok": 50,
     "n_failed": 0,
     "mean_wall_time_s": 1.82,
     "throughput_patches_per_s": 0.55,
+    "throughput_process_mpix_per_s": 0.14,
+    "throughput_compute_mpix_per_s": 0.25,
+    "compute_time_available": true,
     "mean_psnr": 33.9,
     "mean_ssim": 0.90,
     "mean_sky_sigma": 18.2
@@ -247,6 +250,36 @@ metadatos del método, métricas) y un bloque `summary`:
   "runs": ["..."]
 }
 ```
+
+### Costes y repeticiones
+
+Cada reporte registra `repeats` en la raíz y separa el tiempo de cómputo del
+algoritmo (`compute_time_s`, tomado del `elapsed_s` que reporta el método) del
+tiempo de pared del proceso medido por el harness (`wall_time_s`), junto con
+`n_pixels` y el throughput en megapíxeles por segundo
+(`throughput_process_mpix_per_s` y `throughput_compute_mpix_per_s`):
+
+- **Modo curado**: cada región registra `wall_time_s`, `compute_time_s`,
+  `peak_rss_mb`, `throughput_process_mpix_per_s`,
+  `throughput_compute_mpix_per_s`, `compute_time_available` y `n_pixels`. El
+  `summary` (global y `per_band`) incluye `mean_`, `std_` y `n_` para cada una
+  de esas cinco claves más `compute_time_available`.
+- **Modo clásico**: cada patch conserva sus campos previos (`wall_time_s`,
+  `method_meta`, `metrics`, etc.) y añade `n_pixels`,
+  `throughput_process_mpix_per_s`, `throughput_compute_mpix_per_s` y
+  `compute_time_available`. El `summary` añade `throughput_process_mpix_per_s`,
+  `throughput_compute_mpix_per_s` (agregados como suma de píxeles entre suma de
+  tiempos sobre los patches exitosos) y `compute_time_available`.
+- **Repeticiones (`--repeats N > 1`)**: los campos de coste de la
+  región/patch pasan a reportar la mediana entre los `N` intentos y se añaden
+  `repetitions` (lista con `repeat` `1..N`, `cold: true` únicamente en la
+  primera repetición, y las métricas de coste de cada intento) y
+  `cost_summary` (`median`, `min`, `max`, `n` por clave y
+  `compute_time_available`). En el `summary` (y `per_band` en curado) se
+  agregan `median_<clave>`, `min_<clave>` y `max_<clave>` agrupando todas las
+  repeticiones de las corridas exitosas (sobre las cinco claves de coste en
+  curado, y sobre `wall_time_s`, `throughput_process_mpix_per_s` y
+  `throughput_compute_mpix_per_s` en clásico).
 
 ### Bloque `environment`
 
@@ -328,6 +361,7 @@ astro-denoise-bench/
 │       ├── __init__.py
 │       ├── __main__.py       # CLI entry point
 │       ├── bench.py
+│       ├── cost.py           # tiempos de cómputo/proceso, throughput y repeticiones
 │       └── environment.py    # bloque `environment` de los reportes
 ├── tests/
 └── README.md
