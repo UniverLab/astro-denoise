@@ -63,6 +63,7 @@ python -m astro_denoise.bench \
     --manifest data/curated/manifest.json \
     --python ../astro-denoise-bm3d/.venv/bin/python \
     [--bands z,r] [--tracts 3829] [--mag-limit 26] [--previews] \
+    [--repeats 3] \
     --output data/curated/report_bm3d.json
 
 # `--tracts` restringe la evaluación a esos tracts: para métodos entrenados
@@ -149,6 +150,14 @@ python -m astro_denoise.bench \
   (desviación estándar muestral entre regiones; `null` con menos de dos
   valores finitos) y `n_<métrica>`, para que las diferencias entre métodos
   puedan juzgarse contra la dispersión región-a-región.
+- **Costes**: cada región/patch registra `wall_time_s` (tiempo de proceso
+  medido por el harness), `compute_time_s` (tiempo auto-reportado por el
+  método vía `elapsed_s`; `null` y `compute_time_available: false` si el
+  método no lo reporta), `peak_rss_mb`, `n_pixels` y throughput en MPix/s
+  (`throughput_process_mpix_per_s`, `throughput_compute_mpix_per_s`). El
+  summary agrega `mean_/std_/n_` de cada coste y, con `--repeats N`,
+  `median_/min_/max_<coste>` agrupando todas las repeticiones; la primera
+  repetición queda marcada como `cold` en `repetitions`.
 
 ## Distribución del bloque curado (Hugging Face)
 

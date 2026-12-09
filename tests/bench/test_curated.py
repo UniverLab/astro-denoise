@@ -300,6 +300,7 @@ class TestCuratedBenchmark:
             "mag_limit",
             "module",
             "n_regions",
+            "repeats",
             "runs",
             "summary",
             "thresh",
@@ -308,14 +309,19 @@ class TestCuratedBenchmark:
         ]
         assert sorted(report["runs"][0]) == [
             "band",
+            "compute_time_available",
+            "compute_time_s",
             "device",
             "metrics",
             "metrics_json",
+            "n_pixels",
             "output",
             "peak_rss_mb",
             "preview",
             "region",
             "status",
+            "throughput_compute_mpix_per_s",
+            "throughput_process_mpix_per_s",
             "tract",
             "wall_time_s",
         ]
