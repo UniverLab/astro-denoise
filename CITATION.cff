@@ -14,7 +14,7 @@ identifiers:
 repository-code: "https://github.com/UniverLab/astro-denoise"
 url: "https://univerlab.org/astro-denoise/"
 license: Apache-2.0
-version: 0.5.0
+version: 0.6.0
 date-released: 2026-12-09
 keywords:
   - astronomy

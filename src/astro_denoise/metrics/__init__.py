@@ -1,6 +1,6 @@
 """astro-denoise-metrics: scientific evaluation metrics for astronomical image denoising."""
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from .detect import background_rms, detect_sources
 from .metrics import (

@@ -1,5 +1,14 @@
 # Changelog
 
+## [0.6.0] - 2026-12-09
+
+### Added
+
+- Every benchmark report records the machine and software environment: CPU, cores, RAM, GPU or none, operating system, Python, package versions, load average and the device the method ran on.
+- Compute time (reported by the method) is reported apart from process time (the whole subprocess, including interpreter start and imports), with throughput in megapixels per second for each.
+- `--repeats N` runs each region N times and reports median, min and max; the first repetition is flagged as the cold run and kept out of the warm summary.
+- `docs/bench.md` explains how each cost number is measured and when it is comparable.
+
 ## [0.5.0] - 2026-12-09
 
 ### Changed
