@@ -242,6 +242,8 @@ metadatos del método, métricas) y un bloque `summary`:
     "throughput_process_mpix_per_s": 0.14,
     "throughput_compute_mpix_per_s": 0.25,
     "compute_time_available": true,
+    "warm_repetitions_available": false,
+    "warm_repetitions_note": "no warm repetition",
     "mean_psnr": 33.9,
     "mean_ssim": 0.90,
     "mean_sky_sigma": 18.2
@@ -305,7 +307,8 @@ exitosos, **no** el promedio de los throughputs por patch.
     `median_<clave>`, `min_<clave>` y `max_<clave>` agrupando únicamente las
     repeticiones templadas de las corridas exitosas, de modo que el arranque
     en frío no arrastra el máximo ni la media. Las `mean_<clave>` del modo
-    curado usan las medianas templadas de cada región.
+    curado, y `mean_wall_time_s` junto con los throughputs agregados del modo
+    clásico, usan las medianas templadas de cada región o patch.
   - `summary.cold` conserva los valores de las repeticiones frías (`median`,
     `min`, `max` y `n` por clave), así que el primer intento no se pierde.
   - `summary.warm_repetitions_available` indica si las estadísticas
@@ -345,9 +348,10 @@ ejemplo `cuda:0` o `mps`). Si el método no lo informa, el bench deduce el
 dispositivo en el que corrió: `"cpu"` cuando no hay GPU visible en la máquina
 o cuando el intérprete del método ni siquiera tiene `torch` instalado (métodos
 clásicos de CPU sobre una máquina con GPU). Solo queda `"unknown"` —con su
-motivo en `environment.unknown.device`— cuando hay GPU y `torch` disponible,
-porque entonces el método pudo haber usado GPU o CPU. Cuando el dispositivo se
-conoce, no aparece ninguna entrada `device` en `environment.unknown`.
+motivo en `environment.unknown.device`— cuando hay GPU y `torch` disponible (o
+cuando no se pudo determinar si hay GPU), porque entonces no puede descartarse
+su uso. Cuando el dispositivo se conoce, no aparece ninguna entrada `device` en
+`environment.unknown`.
 
 La recolección nunca falla una corrida: un campo que no se puede leer queda como
 `"unknown"` y el motivo se registra en `environment.unknown`. Los campos previos
