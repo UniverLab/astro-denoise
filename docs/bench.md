@@ -234,9 +234,29 @@ metadatos del método, métricas) y un bloque `summary`:
     "mean_ssim": 0.90,
     "mean_sky_sigma": 18.2
   },
+  "environment": {"...": "..."},
   "runs": ["..."]
 }
 ```
+
+### Bloque `environment`
+
+Ambos tipos de reporte (clásico y curado) incluyen un bloque `environment` que
+describe la máquina y el software que produjeron los tiempos y la memoria, para
+que dos corridas —o dos personas— puedan compararse con justicia o distinguirse:
+
+- CPU (modelo, núcleos físicos y lógicos), RAM total en GB y modelo/memoria de
+  la GPU (`"none"` cuando no hay una visible).
+- SO y kernel, versión de Python del bench y del intérprete del método.
+- Versiones de los paquetes que deciden los números: `numpy`, `scipy`,
+  `astropy`, `scikit-image`, `sep`, `photutils`, y `torch`/`bm3d` del
+  intérprete del método si están instalados (`"none"` si no).
+- Carga media de un minuto al inicio de la corrida y el dispositivo que reporta
+  cada método.
+
+La recolección nunca falla una corrida: un campo que no se puede leer queda como
+`"unknown"` y el motivo se registra en `environment.unknown`. Los campos previos
+del reporte conservan nombre y significado.
 
 ## Figuras del paper (`--figures`)
 
@@ -298,7 +318,8 @@ astro-denoise-bench/
 │   └── astro_denoise/bench/
 │       ├── __init__.py
 │       ├── __main__.py       # CLI entry point
-│       └── bench.py
+│       ├── bench.py
+│       └── environment.py    # bloque `environment` de los reportes
 ├── tests/
 └── README.md
 ```

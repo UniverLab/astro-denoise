@@ -295,6 +295,7 @@ class TestCuratedBenchmark:
             "algorithm",
             "bands",
             "config",
+            "environment",
             "kind",
             "mag_limit",
             "module",
@@ -307,6 +308,7 @@ class TestCuratedBenchmark:
         ]
         assert sorted(report["runs"][0]) == [
             "band",
+            "device",
             "metrics",
             "metrics_json",
             "output",

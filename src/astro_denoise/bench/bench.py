@@ -37,6 +37,8 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 
+from .environment import collect_environment
+
 ENTRY_POINT_GROUP = "astro_denoise.methods"
 
 
@@ -238,6 +240,22 @@ def run_metrics_subprocess(
     return results
 
 
+def _attach_device(environment, runs):
+    """Record the device the method reported, replacing the unknown placeholder."""
+    for record in runs:
+        device = record.get("device") or (record.get("method_meta") or {}).get("device")
+        if record.get("status") == "ok" and device:
+            _record_device(environment, device)
+            return environment
+    return environment
+
+
+def _record_device(environment, device):
+    """Put one method-reported device into the environment block."""
+    environment["device"] = device
+    environment.get("unknown", {}).pop("device", None)
+
+
 def run_benchmark(algo, data_dir, output_dir=None, config=None, python=None, progress=None):
     """Run ``algo`` over every patch in ``data_dir`` and gather metrics.
 
@@ -247,6 +265,7 @@ def run_benchmark(algo, data_dir, output_dir=None, config=None, python=None, pro
     pairs = collect_patches(data_dir)
     if not pairs:
         raise FileNotFoundError(f"no FITS patches found in {data_dir}")
+    environment = collect_environment(method_python=python)
 
     output_dir = Path(output_dir or Path(data_dir) / f"denoised_{algo}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -278,6 +297,7 @@ def run_benchmark(algo, data_dir, output_dir=None, config=None, python=None, pro
         "data_dir": str(data_dir),
         "discovered_methods": discovered,
         "n_patches": len(pairs),
+        "environment": _attach_device(environment, runs),
         "runs": runs,
         "summary": summarize(runs),
     }
@@ -433,6 +453,7 @@ def _evaluate_one_region(region, algo, out_dir, options):
         )
         record["wall_time_s"] = round(time.perf_counter() - start, 4)
         record["status"] = status.get("status", "ok")
+        record["device"] = status.get("device")
         if "peak_rss_mb" in status:
             record["peak_rss_mb"] = status["peak_rss_mb"]
 
@@ -509,6 +530,8 @@ def run_curated_benchmark(
         if missing:
             raise ValueError(f"--mag-limit has no entry for band(s): {', '.join(missing)}")
 
+    environment = collect_environment(method_python=options.method_python)
+
     out_dir = Path(out_dir)
     for sub_dir in (f"denoised_{algo}", f"metrics_{algo}"):
         (out_dir / sub_dir).mkdir(parents=True, exist_ok=True)
@@ -530,6 +553,7 @@ def run_curated_benchmark(
         "thresh_reference": "input",
         "config": str(options.config) if options.config else None,
         "n_regions": len(regions),
+        "environment": _attach_device(environment, runs),
         "runs": runs,
         "summary": summarize_curated(runs),
     }
