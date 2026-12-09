@@ -1,6 +1,6 @@
 """astro-denoise-bench: orchestrator for the astro-denoise benchmark ecosystem."""
 
-__version__ = "0.5.0"
+__version__ = "0.6.0"
 
 from .bench import (
     CuratedOptions,
