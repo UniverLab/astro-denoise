@@ -205,10 +205,27 @@ def psnr(original, denoised):
 
 
 def ssim(original, denoised):
-    """Structural similarity index of ``denoised`` against ``original``."""
+    """Structural similarity index of ``denoised`` against ``original``.
+
+    Window and constants of Wang et al. (2004): 11x11 Gaussian window with
+    sigma 1.5, population covariance, K1 = 0.01 and K2 = 0.03. Images with a
+    side shorter than 11 pixels use the largest odd window that fits.
+    """
     original = np.asarray(original, dtype=np.float64)
     denoised = np.asarray(denoised, dtype=np.float64)
-    return float(_sk_ssim(original, denoised, data_range=_data_range(original)))
+    side = min(original.shape)
+    win_size = min(11, side if side % 2 else side - 1)
+    return float(
+        _sk_ssim(
+            original,
+            denoised,
+            data_range=_data_range(original),
+            gaussian_weights=True,
+            sigma=1.5,
+            use_sample_covariance=False,
+            win_size=win_size,
+        )
+    )
 
 
 def sky_sigma(image, mask=None):

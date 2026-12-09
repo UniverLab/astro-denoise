@@ -195,8 +195,8 @@ Si `MSE = 0`, PSNR es infinito.
 
 ### Definición
 
-`ssim` usa `skimage.metrics.structural_similarity` con el mismo rango dinámico
-`R` que PSNR. Para cada posición válida se combinan medias, varianzas y
+`ssim` usa `skimage.metrics.structural_similarity` con la ventana de Wang et al.
+y el mismo rango dinámico `R` que PSNR. Para cada posición válida se combinan medias, varianzas y
 covarianza locales de la referencia y la imagen denoiseada; el resultado es la
 media del mapa SSIM tras recortar el borde.
 
@@ -214,10 +214,13 @@ C1 = (0.01 R)^2,  C2 = (0.03 R)^2
 
 ### Desviaciones
 
-- La ventana es la de scikit-image por defecto: 7×7 uniforme, no la ventana
-  gaussiana 11×11 con `sigma = 1.5` de Wang et al. [10].
-- Se usa covarianza muestral y se recorta el borde según los valores por
-  defecto de scikit-image.
+- La ventana es la de Wang et al. [10]: gaussiana 11×11 con `sigma = 1.5` y
+  covarianza poblacional. Hasta la versión 0.4.0 se usaba la ventana uniforme
+  7×7 de scikit-image, por lo que los valores de SSIM de esa versión no son
+  comparables con los de esta.
+- Las imágenes con un lado menor de 11 píxeles usan la mayor ventana impar que
+  cabe.
+- El borde se recorta como hace scikit-image (la mitad de la ventana).
 - Las constantes `K1`/`K2` siguen la formulación de [10], pero el rango `R` es
   el `max - min` de la referencia, igual que en PSNR.
 
