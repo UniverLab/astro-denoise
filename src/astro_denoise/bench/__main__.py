@@ -128,6 +128,13 @@ def _add_run_arguments(parser):
         "--thresh", type=float, default=1.5, help="Detection threshold forwarded to metrics"
     )
     parser.add_argument(
+        "--repeats",
+        type=int,
+        default=1,
+        help="Run each region/patch N times and report median/min/max cost "
+        "spread (first repetition is the cold run; default 1)",
+    )
+    parser.add_argument(
         "--previews", action="store_true", help="Render before/after/residual PNGs per region"
     )
     parser.add_argument(
@@ -397,6 +404,8 @@ def _handle_run(console, args, parser):
         parser.error(
             "--algo with --data-dir or --manifest is required (or --list/--curate/--figures/--tui)"
         )
+    if args.repeats < 1:
+        parser.error("--repeats must be >= 1")
 
     def progress(index, total, name):
         console.print(f"[{index}/{total}] {name}")
@@ -420,6 +429,7 @@ def _handle_run(console, args, parser):
                     mag_limit=args.mag_limit,
                     thresh=args.thresh,
                     previews=args.previews,
+                    repeats=args.repeats,
                     progress=progress,
                 ),
             )
@@ -431,6 +441,7 @@ def _handle_run(console, args, parser):
                 config=args.config,
                 python=args.python,
                 progress=progress,
+                repeats=args.repeats,
             )
     except Exception as exc:
         return _report_error(console, exc)

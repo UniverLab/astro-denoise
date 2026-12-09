@@ -63,6 +63,7 @@ python -m astro_denoise.bench \
     --manifest data/curated/manifest.json \
     --python ../astro-denoise-bm3d/.venv/bin/python \
     [--bands z,r] [--tracts 3829] [--mag-limit 26] [--previews] \
+    [--repeats 3] \
     --output data/curated/report_bm3d.json
 
 # `--tracts` restringe la evaluación a esos tracts: para métodos entrenados
@@ -117,7 +118,8 @@ python -m astro_denoise.bench \
     --data-dir /path/to/data \
     --output report.json \
     [--config config.json] \
-    [--python ../astro-denoise-bm3d/.venv/bin/python]
+    [--python ../astro-denoise-bm3d/.venv/bin/python] \
+    [--repeats 3]
 ```
 
 - `--python` apunta al intérprete del venv propio del módulo; por defecto usa
@@ -149,6 +151,9 @@ python -m astro_denoise.bench \
   (desviación estándar muestral entre regiones; `null` con menos de dos
   valores finitos) y `n_<métrica>`, para que las diferencias entre métodos
   puedan juzgarse contra la dispersión región-a-región.
+- `--repeats N` (por defecto `1`, requiere `N >= 1`) ejecuta cada región o
+  patch `N` veces para medir la estabilidad de los costes y distinguir el
+  primer intento en frío (`cold: true`); véase `### Costes y repeticiones`.
 
 ## Distribución del bloque curado (Hugging Face)
 
@@ -210,10 +215,13 @@ Cada módulo de algoritmo se invoca como proceso aislado:
 python -m astro_denoise_<algo> --input patch.fits --output denoised.fits --config config.json
 ```
 
-y debe devolver por stdout una línea JSON con metadatos mínimos:
+y debe devolver por stdout una línea JSON con metadatos mínimos (y
+opcionalmente `elapsed_s` con su tiempo propio de cómputo en segundos; si lo
+omite, `compute_time_s` queda en `null` y `compute_time_available: false`,
+manteniendo `wall_time_s` y `peak_rss_mb`):
 
 ```json
-{"algorithm": "bm3d", "version": "0.1.0", "status": "ok"}
+{"algorithm": "bm3d", "version": "0.1.0", "status": "ok", "elapsed_s": 0.42}
 ```
 
 ## Reporte
@@ -225,18 +233,104 @@ metadatos del método, métricas) y un bloque `summary`:
 {
   "algorithm": "bm3d",
   "n_patches": 50,
+  "repeats": 1,
   "summary": {
     "n_ok": 50,
     "n_failed": 0,
     "mean_wall_time_s": 1.82,
     "throughput_patches_per_s": 0.55,
+    "throughput_process_mpix_per_s": 0.14,
+    "throughput_compute_mpix_per_s": 0.25,
+    "compute_time_available": true,
     "mean_psnr": 33.9,
     "mean_ssim": 0.90,
     "mean_sky_sigma": 18.2
   },
+  "environment": {"...": "..."},
   "runs": ["..."]
 }
 ```
+
+### Costes y repeticiones
+
+Cada reporte registra `repeats` en la raíz y separa el tiempo de cómputo del
+algoritmo (`compute_time_s`, tomado del `elapsed_s` que reporta el método) del
+tiempo de pared del proceso medido por el harness (`wall_time_s`), junto con
+`n_pixels` y el throughput en megapíxeles por segundo
+(`throughput_process_mpix_per_s` y `throughput_compute_mpix_per_s`).
+
+`wall_time_s` es el tiempo de pared medido por el harness con
+`time.perf_counter()` alrededor del subproceso del método
+(`bench.py:_execute_classic_once` / `bench.py:_execute_curated_once`), por lo
+que incluye el arranque del proceso y la comunicación por IPC. `compute_time_s`
+es el tiempo propio que el método reporta en su stdout como `elapsed_s`,
+extraído por `cost.py:extract_compute_time`; queda en `null` (y
+`compute_time_available: false`) cuando el campo falta, es inválido o es
+negativo.
+
+El pico de memoria residente (`peak_rss_mb`) lo mide `bench.py:_run_json_subprocess`
+envolviendo el comando con `/usr/bin/time -f %M -o <archivo>`: toma el valor
+reportado (RSS máximo en KB), lo convierte a MB dividiendo por 1024 y lo
+redondea a 1 decimal, y lo adjunta al status como `peak_rss_mb`. Si GNU time
+no está disponible no hay fallback: el campo queda ausente del status (y en
+`null` en los registros curados y `repetitions`).
+
+El throughput se calcula en `cost.py:compute_throughput_mpix` como
+`(n_pixels / 1e6) / dt`, redondeado a 6 decimales; devuelve `null` cuando
+`dt <= 0` o la entrada no es válida. `n_pixels` proviene de
+`cost.py:image_pixel_count` (la primera HDU 2-D del FITS). En el modo clásico
+el `summary` agrega el throughput como totales (`bench.py:aggregate_classic_throughput`,
+vía `cost.py`): megapíxeles totales / segundos totales sobre los patches
+exitosos, **no** el promedio de los throughputs por patch.
+
+- **Modo curado**: cada región registra `wall_time_s`, `compute_time_s`,
+  `peak_rss_mb`, `throughput_process_mpix_per_s`,
+  `throughput_compute_mpix_per_s`, `compute_time_available` y `n_pixels`. El
+  `summary` (global y `per_band`) incluye `mean_`, `std_` y `n_` para cada una
+  de esas cinco claves más `compute_time_available`.
+- **Modo clásico**: cada patch conserva sus campos previos (`wall_time_s`,
+  `method_meta`, `metrics`, etc.) y añade `n_pixels`,
+  `throughput_process_mpix_per_s`, `throughput_compute_mpix_per_s` y
+  `compute_time_available`. El `summary` añade `throughput_process_mpix_per_s`,
+  `throughput_compute_mpix_per_s` (agregados como suma de píxeles entre suma de
+  tiempos sobre los patches exitosos) y `compute_time_available`.
+- **Repeticiones (`--repeats N > 1`)**: los campos de coste de la
+  región/patch pasan a reportar la mediana entre los `N` intentos y se añaden
+  `repetitions` (lista con `repeat` `1..N`, `cold: true` únicamente en la
+  primera repetición, y las métricas de coste de cada intento) y
+  `cost_summary` (`median`, `min`, `max`, `n` por clave y
+  `compute_time_available`). En el `summary` (y `per_band` en curado) se
+  agregan `median_<clave>`, `min_<clave>` y `max_<clave>` agrupando todas las
+  repeticiones de las corridas exitosas (sobre las cinco claves de coste en
+  curado, y sobre `wall_time_s`, `throughput_process_mpix_per_s` y
+  `throughput_compute_mpix_per_s` en clásico).
+
+**Límites**
+
+- Los números son comparables solo en la misma máquina y bajo la misma carga
+  (el bloque `environment` registra la carga de inicio en `load_avg_1min`).
+- `peak_rss_mb` es el RSS del proceso hijo completo, que incluye el intérprete
+  y sus imports, no solo el algoritmo.
+- La memoria de GPU no forma parte de `peak_rss_mb`.
+
+### Bloque `environment`
+
+Ambos tipos de reporte (clásico y curado) incluyen un bloque `environment` que
+describe la máquina y el software que produjeron los tiempos y la memoria, para
+que dos corridas —o dos personas— puedan compararse con justicia o distinguirse:
+
+- CPU (modelo, núcleos físicos y lógicos), RAM total en GB y modelo/memoria de
+  la GPU (`"none"` cuando no hay una visible).
+- SO y kernel, versión de Python del bench y del intérprete del método.
+- Versiones de los paquetes que deciden los números: `numpy`, `scipy`,
+  `astropy`, `scikit-image`, `sep`, `photutils`, y `torch`/`bm3d` del
+  intérprete del método si están instalados (`"none"` si no).
+- Carga media de un minuto al inicio de la corrida y el dispositivo que reporta
+  cada método.
+
+La recolección nunca falla una corrida: un campo que no se puede leer queda como
+`"unknown"` y el motivo se registra en `environment.unknown`. Los campos previos
+del reporte conservan nombre y significado.
 
 ## Figuras del paper (`--figures`)
 
@@ -298,7 +392,9 @@ astro-denoise-bench/
 │   └── astro_denoise/bench/
 │       ├── __init__.py
 │       ├── __main__.py       # CLI entry point
-│       └── bench.py
+│       ├── bench.py
+│       ├── cost.py           # tiempos de cómputo/proceso, throughput y repeticiones
+│       └── environment.py    # bloque `environment` de los reportes
 ├── tests/
 └── README.md
 ```

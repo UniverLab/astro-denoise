@@ -37,6 +37,18 @@ from pathlib import Path
 import numpy as np
 from astropy.io import fits
 
+from .cost import (
+    CLASSIC_KEYS,
+    COST_KEYS,
+    add_summary_cost_spread,
+    aggregate_classic_throughput,
+    aggregate_repetitions,
+    build_cost_fields,
+    extract_compute_time,
+    image_pixel_count,
+)
+from .environment import collect_environment
+
 ENTRY_POINT_GROUP = "astro_denoise.methods"
 
 
@@ -238,15 +250,80 @@ def run_metrics_subprocess(
     return results
 
 
-def run_benchmark(algo, data_dir, output_dir=None, config=None, python=None, progress=None):
+def _attach_device(environment, runs):
+    """Record the device the method reported, replacing the unknown placeholder."""
+    for record in runs:
+        device = record.get("device") or (record.get("method_meta") or {}).get("device")
+        if record.get("status") == "ok" and device:
+            _record_device(environment, device)
+            return environment
+    return environment
+
+
+def _record_device(environment, device):
+    """Put one method-reported device into the environment block."""
+    environment["device"] = device
+    environment.get("unknown", {}).pop("device", None)
+
+
+def _execute_classic_once(algo, noisy_path, out_path, config, python):
+    """Run the method subprocess once; return (status, wall_time_s)."""
+    start = time.perf_counter()
+    status = run_method_subprocess(algo, noisy_path, out_path, config=config, python=python)
+    return status, round(time.perf_counter() - start, 4)
+
+
+def _classic_cost_fields(n_px, repeats, algo, noisy_path, out_path, config, python):
+    """Per-patch cost records plus the last status: one entry per repetition."""
+    reps = []
+    status = {}
+    for index in range(1, repeats + 1):
+        status, wall = _execute_classic_once(algo, noisy_path, out_path, config, python)
+        reps.append(
+            {
+                "repeat": index,
+                "cold": index == 1,
+                **build_cost_fields(
+                    n_px,
+                    wall,
+                    extract_compute_time(status),
+                    status.get("peak_rss_mb"),
+                ),
+            }
+        )
+    return reps, status
+
+
+def _merge_cost_fields(record, n_px, reps, keys=COST_KEYS):
+    """Fold repetition cost records into a run record (medians when N > 1)."""
+    if len(reps) == 1:
+        record.update({key: reps[0][key] for key in (*keys, "compute_time_available")})
+        record["n_pixels"] = n_px
+    else:
+        medians, summary = aggregate_repetitions(reps)
+        record.update({key: medians[key] for key in keys})
+        record["compute_time_available"] = summary["compute_time_available"]
+        record["n_pixels"] = n_px
+        record["repetitions"] = reps
+        record["cost_summary"] = summary
+
+
+def run_benchmark(
+    algo, data_dir, output_dir=None, config=None, python=None, progress=None, repeats=1
+):
     """Run ``algo`` over every patch in ``data_dir`` and gather metrics.
 
     Returns the full report dict. ``progress`` is an optional callback
     ``(index, total, patch_name)`` used by the CLI for display.
+    ``repeats`` runs each patch N times; the first repetition is the cold
+    run and the report carries median/min/max cost spread when N > 1.
     """
+    if repeats < 1:
+        raise ValueError("repeats must be >= 1")
     pairs = collect_patches(data_dir)
     if not pairs:
         raise FileNotFoundError(f"no FITS patches found in {data_dir}")
+    environment = collect_environment(method_python=python)
 
     output_dir = Path(output_dir or Path(data_dir) / f"denoised_{algo}")
     output_dir.mkdir(parents=True, exist_ok=True)
@@ -260,8 +337,12 @@ def run_benchmark(algo, data_dir, output_dir=None, config=None, python=None, pro
         record = {"patch": noisy_path.name, "output": str(out_path)}
         start = time.perf_counter()
         try:
-            status = run_method_subprocess(algo, noisy_path, out_path, config=config, python=python)
-            record["wall_time_s"] = round(time.perf_counter() - start, 4)
+            n_px = image_pixel_count(noisy_path)
+            record["n_pixels"] = n_px
+            reps, status = _classic_cost_fields(
+                n_px, repeats, algo, noisy_path, out_path, config, python
+            )
+            _merge_cost_fields(record, n_px, reps, keys=CLASSIC_KEYS)
             record["status"] = status.get("status", "ok")
             record["method_meta"] = status
             clean = load_image(clean_path) if clean_path else None
@@ -278,6 +359,8 @@ def run_benchmark(algo, data_dir, output_dir=None, config=None, python=None, pro
         "data_dir": str(data_dir),
         "discovered_methods": discovered,
         "n_patches": len(pairs),
+        "repeats": repeats,
+        "environment": _attach_device(environment, runs),
         "runs": runs,
         "summary": summarize(runs),
     }
@@ -304,6 +387,8 @@ def summarize(runs):
             ]
             if values:
                 summary[f"mean_{key}"] = round(statistics.fmean(values), 4)
+        summary.update(aggregate_classic_throughput(ok))
+        add_summary_cost_spread(summary, ok, CLASSIC_KEYS)
     return summary
 
 
@@ -386,10 +471,12 @@ def summarize_curated(runs):
     def block(records):
         ok = [r for r in records if r.get("status") == "ok"]
         out = {"n_ok": len(ok), "n_failed": len(records) - len(ok)}
-        put(out, "wall_time_s", ok, lambda r: r.get("wall_time_s"))
-        put(out, "peak_rss_mb", ok, lambda r: r.get("peak_rss_mb"))
+        for key in COST_KEYS:
+            put(out, key, ok, lambda r, k=key: r.get(k))
+        out["compute_time_available"] = out["n_compute_time_s"] > 0
         for key in CURATED_METRIC_KEYS:
             put(out, key, ok, lambda r, k=key: r.get("metrics", {}).get(k))
+        add_summary_cost_spread(out, ok, COST_KEYS)
         return out
 
     summary = block(runs)
@@ -412,7 +499,39 @@ class CuratedOptions:
     mag_limit: float | dict[str, float] = 26.0
     thresh: float = 1.5
     previews: bool = False
+    repeats: int = 1
     progress: Callable[[int, int, str], None] | None = None
+
+
+def _execute_curated_once(region, algo, denoised_path, options):
+    """Denoise one region once; return (status, wall_time_s)."""
+    start = time.perf_counter()
+    status = run_method_subprocess(
+        algo, region["path"], denoised_path, config=options.config, python=options.method_python
+    )
+    return status, round(time.perf_counter() - start, 4)
+
+
+def _curated_repetitions(region, algo, denoised_path, options):
+    """Run the method ``options.repeats`` times; return (reps, last_status)."""
+    reps = []
+    status = {}
+    n_px = image_pixel_count(region["path"])
+    for index in range(1, options.repeats + 1):
+        status, wall = _execute_curated_once(region, algo, denoised_path, options)
+        reps.append(
+            {
+                "repeat": index,
+                "cold": index == 1,
+                **build_cost_fields(
+                    n_px,
+                    wall,
+                    extract_compute_time(status),
+                    status.get("peak_rss_mb"),
+                ),
+            }
+        )
+    return reps, status, n_px
 
 
 def _evaluate_one_region(region, algo, out_dir, options):
@@ -428,13 +547,10 @@ def _evaluate_one_region(region, algo, out_dir, options):
     }
     start = time.perf_counter()
     try:
-        status = run_method_subprocess(
-            algo, region["path"], denoised_path, config=options.config, python=options.method_python
-        )
-        record["wall_time_s"] = round(time.perf_counter() - start, 4)
+        reps, status, n_px = _curated_repetitions(region, algo, denoised_path, options)
+        _merge_cost_fields(record, n_px, reps)
         record["status"] = status.get("status", "ok")
-        if "peak_rss_mb" in status:
-            record["peak_rss_mb"] = status["peak_rss_mb"]
+        record["device"] = status.get("device")
 
         if region.get("truth"):
             # threshold anchored to the noisy input's RMS so every
@@ -495,6 +611,9 @@ def run_curated_benchmark(
     mapping (see ``parse_mag_limit``) so each band can be cut at its own
     depth; a mapping must cover every band selected for the run.
     """
+    if options.repeats < 1:
+        raise ValueError("repeats must be >= 1")
+
     regions = [
         r
         for r in manifest["regions"]
@@ -508,6 +627,8 @@ def run_curated_benchmark(
         missing = sorted({r["band"] for r in regions} - set(options.mag_limit))
         if missing:
             raise ValueError(f"--mag-limit has no entry for band(s): {', '.join(missing)}")
+
+    environment = collect_environment(method_python=options.method_python)
 
     out_dir = Path(out_dir)
     for sub_dir in (f"denoised_{algo}", f"metrics_{algo}"):
@@ -530,6 +651,8 @@ def run_curated_benchmark(
         "thresh_reference": "input",
         "config": str(options.config) if options.config else None,
         "n_regions": len(regions),
+        "repeats": options.repeats,
+        "environment": _attach_device(environment, runs),
         "runs": runs,
         "summary": summarize_curated(runs),
     }

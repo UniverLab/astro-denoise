@@ -158,6 +158,18 @@
   },
   {
     "option_strings": [
+      "--repeats"
+    ],
+    "dest": "repeats",
+    "default": "1",
+    "nargs": null,
+    "const": "None",
+    "type": "int",
+    "help": "Run each region/patch N times and report median/min/max cost spread (first repetition is the cold run; default 1)",
+    "group": "options"
+  },
+  {
+    "option_strings": [
       "--previews"
     ],
     "dest": "previews",
